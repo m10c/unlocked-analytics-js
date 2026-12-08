@@ -1,22 +1,12 @@
 import type { AnyCall } from './types';
 import type Config from './Config';
 
-const NETWORK_ERROR_MESSAGES = [
-  'Failed to fetch', // Chrome/Edge
-  'NetworkError when attempting to fetch resource', // Firefox
-  'Load failed', // Safari
-  'Network request failed', // React Native
-];
+// Other 4xx responses mean the batch would be rejected again, so it is dropped
+// rather than resent forever.
+const RETRYABLE_STATUSES = [408, 429];
 
-function isNetworkError(err: unknown): boolean {
-  if (
-    err instanceof TypeError &&
-    // .startsWith because Sentry appends the host to the error message
-    NETWORK_ERROR_MESSAGES.some((msg) => err.message.startsWith(msg))
-  ) {
-    return true;
-  }
-  return false;
+function isRetryableStatus(status: number): boolean {
+  return status >= 500 || RETRYABLE_STATUSES.includes(status);
 }
 
 export default class Queue {
@@ -82,15 +72,12 @@ export default class Queue {
           : {}),
       });
 
-      if (!response.ok) {
-        throw new Error(`Server returned ${response.status}`);
+      if (response.ok || !isRetryableStatus(response.status)) {
+        this.#queue = this.#queue.slice(batch.length);
       }
-
-      this.#queue = this.#queue.slice(batch.length);
-    } catch (err) {
-      if (!isNetworkError(err)) {
-        throw err;
-      }
+    } catch {
+      // Network failure; the error class and message vary by platform (e.g.
+      // expo/fetch throws a CodedError). Keep the batch for the next flush.
     } finally {
       this.#flushing = false;
     }
